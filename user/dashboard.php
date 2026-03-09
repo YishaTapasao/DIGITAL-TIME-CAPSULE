@@ -1,191 +1,209 @@
 <?php
+// user/dashboard.php
+
 session_start();
-if (!isset($_SESSION['user_id']) || $_SESSION['role'] !== 'user') { header("Location: ../login.php"); exit(); }
+date_default_timezone_set('Asia/Manila');
+
+if (!isset($_SESSION['user_id']) || $_SESSION['role'] !== 'user') {
+    header("Location: ../login.php");
+    exit();
+}
+
 require '../includes/db_connect.php';
 
-$uid     = $_SESSION['user_id'];
+$user_id      = $_SESSION['user_id'];
+$current_date = date("Y-m-d");
 $success = $error = "";
-$action  = $_GET['action'] ?? '';
-$tab     = $_GET['tab']    ?? 'my';
 
-// ── CREATE ─────────────────────────────────────────────────
-if ($action == 'create' && $_SERVER['REQUEST_METHOD'] == 'POST') {
-    $title    = trim($_POST['title'] ?? '');
-    $desc     = trim($_POST['description'] ?? '');
-    $category = $_POST['category'] ?? 'Other';
-    $open_date= $_POST['open_date'] ?? '';
-    $privacy  = $_POST['privacy_level'] ?? 'private';
+// ?filter=all|sealed|opened|files  — driven by clicking stat cards
+$filter = $_GET['filter'] ?? 'all';
 
-    if (!$title || !$open_date) {
-        $error = "Title and unlock date are required."; $tab = 'create';
-    } elseif (strtotime($open_date) <= time()) {
-        $error = "Unlock date must be in the future."; $tab = 'create';
-    } else {
-        $share_link = 'vault_' . uniqid('', true);
-        $cover_path = null;
+// ?success=sealed|edited  ?error=edit_expired  — from create_capsule redirects
+if (isset($_GET['success'])) {
+    if ($_GET['success'] == 'sealed') $success = "Your Time Capsule has been sealed! 🔒 You can edit it for the next 24 hours.";
+    if ($_GET['success'] == 'edited') $success = "Capsule updated successfully!";
+}
+if (isset($_GET['error']) && $_GET['error'] == 'edit_expired') {
+    $error = "The 24-hour edit window has expired. This capsule is now permanently sealed until its unlock date.";
+}
 
-        if (!empty($_FILES['cover_image']['tmp_name'])) {
-            $ext = strtolower(pathinfo($_FILES['cover_image']['name'], PATHINFO_EXTENSION));
-            if (in_array($ext, ['jpg','jpeg','png','webp','gif'])) {
-                $dir = '../assets/uploads/';
-                if (!is_dir($dir)) mkdir($dir, 0755, true);
-                $fname = 'cover_' . uniqid('',true) . '.' . $ext;
-                if (move_uploaded_file($_FILES['cover_image']['tmp_name'], $dir.$fname))
-                    $cover_path = '../assets/uploads/' . $fname;
-            }
-        }
-
+// ── HANDLE REPORT SUBMIT ────────────────────────────────────
+if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['submit_report'])) {
+    $capsule_id = (int)$_POST['capsule_id'];
+    $reason     = trim($_POST['reason']);
+    try {
         $pdo->prepare(
-            "INSERT INTO capsules (user_id,title,description,category,open_date,privacy_level,cover_image,share_link)
-             VALUES (:uid,:title,:desc,:cat,:date,:priv,:cover,:share)"
-        )->execute([
-            ':uid'=>$uid, ':title'=>$title, ':desc'=>$desc, ':cat'=>$category,
-            ':date'=>$open_date, ':priv'=>$privacy, ':cover'=>$cover_path, ':share'=>$share_link
-        ]);
-        $cap_id = $pdo->lastInsertId();
-
-        if (!empty($_FILES['capsule_files']['name'][0])) {
-            $allowed = ['jpg','jpeg','png','gif','webp','mp4','mov','mp3','wav','pdf','doc','docx','txt'];
-            $dir = '../assets/uploads/';
-            if (!is_dir($dir)) mkdir($dir, 0755, true);
-            foreach ($_FILES['capsule_files']['tmp_name'] as $i => $tmp) {
-                if (!$tmp) continue;
-                $ext = strtolower(pathinfo($_FILES['capsule_files']['name'][$i], PATHINFO_EXTENSION));
-                if (!in_array($ext, $allowed)) continue;
-                $size  = $_FILES['capsule_files']['size'][$i];
-                $mime  = mime_content_type($tmp);
-                $ftype = str_starts_with($mime,'image/') ? 'image' : (str_starts_with($mime,'video/') ? 'video' : (str_starts_with($mime,'audio/') ? 'audio' : 'document'));
-                $fname = 'cap_'.$cap_id.'_'.uniqid('',true).'.'.$ext;
-                if (move_uploaded_file($tmp, $dir.$fname))
-                    $pdo->prepare("INSERT INTO capsule_files (capsule_id,file_path,file_type,file_size) VALUES (:cid,:path,:type,:size)")
-                        ->execute([':cid'=>$cap_id, ':path'=>'../assets/uploads/'.$fname, ':type'=>$ftype, ':size'=>$size]);
-            }
-        }
-        log_activity($pdo, $uid, "Sealed a new Time Capsule: $title");
-        $success = "Time Capsule sealed successfully!"; $tab = 'my';
+            "INSERT INTO reports (capsule_id, reported_by, reason, status) VALUES (:cid, :uid, :reason, 'pending')"
+        )->execute([':cid' => $capsule_id, ':uid' => $user_id, ':reason' => $reason]);
+        log_activity($pdo, $user_id, "Submitted a support request for Capsule ID: $capsule_id");
+        $success = "Support request sent! A staff member will review your capsule shortly.";
+    } catch (PDOException $e) {
+        $error = "Error submitting report: " . $e->getMessage();
     }
 }
 
-// ── DELETE ─────────────────────────────────────────────────
-if ($action == 'delete' && isset($_GET['id'])) {
-    $id = (int)$_GET['id'];
-    $chk = $pdo->prepare("SELECT id FROM capsules WHERE id=:id AND user_id=:uid");
-    $chk->execute([':id'=>$id, ':uid'=>$uid]);
+// ── HANDLE DELETE ───────────────────────────────────────────
+if (isset($_GET['action']) && $_GET['action'] == 'delete' && isset($_GET['id'])) {
+    $del_id = (int)$_GET['id'];
+    $chk = $pdo->prepare("SELECT id FROM capsules WHERE id = :id AND user_id = :uid");
+    $chk->execute([':id' => $del_id, ':uid' => $user_id]);
     if ($chk->rowCount() > 0) {
-        $pdo->prepare("DELETE FROM capsules WHERE id=:id")->execute([':id'=>$id]);
-        log_activity($pdo, $uid, "Deleted Time Capsule ID: $id");
-        $success = "Capsule deleted.";
+        $pdo->prepare("DELETE FROM capsules WHERE id = :id")->execute([':id' => $del_id]);
+        log_activity($pdo, $user_id, "Deleted Time Capsule ID: $del_id");
     }
-    $tab = 'my';
+    header("Location: dashboard.php");
+    exit();
 }
 
-// ── SHARE ──────────────────────────────────────────────────
-if ($action == 'share' && $_SERVER['REQUEST_METHOD'] == 'POST') {
-    $cap_id     = (int)($_POST['capsule_id'] ?? 0);
-    $share_with = trim($_POST['share_email'] ?? '');
-    $tgt = $pdo->prepare("SELECT id, username FROM users WHERE email=:e OR username=:e");
-    $tgt->execute([':e'=>$share_with]);
-    $tgt_user = $tgt->fetch(PDO::FETCH_ASSOC);
+// ── FETCH DATA ──────────────────────────────────────────────
 
-    if (!$tgt_user)                  { $error = "No user found with that username or email."; }
-    elseif ($tgt_user['id'] == $uid) { $error = "You cannot share with yourself."; }
-    else {
-        $ex = $pdo->prepare("SELECT id FROM capsule_shares WHERE capsule_id=:cid AND shared_with_user_id=:uid");
-        $ex->execute([':cid'=>$cap_id, ':uid'=>$tgt_user['id']]);
-        if ($ex->rowCount() > 0) { $error = "Already shared with that user."; }
-        else {
-            $pdo->prepare("INSERT INTO capsule_shares (capsule_id,shared_with_user_id) VALUES (:cid,:uid)")
-                ->execute([':cid'=>$cap_id, ':uid'=>$tgt_user['id']]);
-            $title_row = $pdo->prepare("SELECT title FROM capsules WHERE id=:id");
-            $title_row->execute([':id'=>$cap_id]);
-            $ctitle = $title_row->fetchColumn();
-            $pdo->prepare("INSERT INTO notifications (user_id,message) VALUES (:uid,:msg)")
-                ->execute([':uid'=>$tgt_user['id'], ':msg'=>$_SESSION['username']." shared a Time Capsule with you: '$ctitle'"]);
-            $success = "Capsule shared with ".htmlspecialchars($tgt_user['username'])."!";
-        }
-    }
-    $tab = 'my';
-}
+$stmt_notif = $pdo->prepare("SELECT COUNT(*) FROM notifications WHERE user_id = :uid AND is_read = 0");
+$stmt_notif->execute([':uid' => $user_id]);
+$unread_count = $stmt_notif->fetchColumn();
 
-// ── REPORT ─────────────────────────────────────────────────
-if ($action == 'report' && $_SERVER['REQUEST_METHOD'] == 'POST') {
-    $cap_id = (int)($_POST['capsule_id'] ?? 0);
-    $reason = trim($_POST['reason'] ?? '');
-    if ($reason) {
-        $pdo->prepare("INSERT INTO reports (capsule_id,reported_by,reason) VALUES (:cid,:uid,:reason)")
-            ->execute([':cid'=>$cap_id, ':uid'=>$uid, ':reason'=>$reason]);
-        log_activity($pdo, $uid, "Submitted a report for Capsule ID: $cap_id");
-        $success = "Report submitted.";
-    }
-    $tab = 'public';
-}
-
-// ── MARK NOTIF READ ─────────────────────────────────────────
-if ($action == 'read_notif' && isset($_GET['id'])) {
-    $pdo->prepare("UPDATE notifications SET is_read=1 WHERE id=:id AND user_id=:uid")
-        ->execute([':id'=>(int)$_GET['id'], ':uid'=>$uid]);
-    header("Location: dashboard.php?tab=notifs"); exit();
-}
-
-// ── FETCH DATA ─────────────────────────────────────────────
-$my_caps = $pdo->prepare(
-    "SELECT c.*, (SELECT COUNT(*) FROM capsule_files cf WHERE cf.capsule_id=c.id) AS file_count
-     FROM capsules c WHERE c.user_id=:uid ORDER BY c.created_at DESC"
-);
-$my_caps->execute([':uid'=>$uid]);
-$my_capsules = $my_caps->fetchAll(PDO::FETCH_ASSOC);
-
-$shared_q = $pdo->prepare(
-    "SELECT c.*, u.username AS owner_name,
-            (SELECT COUNT(*) FROM capsule_files cf WHERE cf.capsule_id=c.id) AS file_count
+$stmt_caps = $pdo->prepare(
+    "SELECT c.*, COUNT(cf.id) AS file_count
      FROM capsules c
-     JOIN capsule_shares cs ON cs.capsule_id=c.id
-     JOIN users u ON u.id=c.user_id
-     WHERE cs.shared_with_user_id=:uid ORDER BY c.created_at DESC"
+     LEFT JOIN capsule_files cf ON c.id = cf.capsule_id
+     WHERE c.user_id = :uid
+     GROUP BY c.id
+     ORDER BY c.open_date ASC"
 );
-$shared_q->execute([':uid'=>$uid]);
-$shared_capsules = $shared_q->fetchAll(PDO::FETCH_ASSOC);
+$stmt_caps->execute([':uid' => $user_id]);
+$capsules = $stmt_caps->fetchAll(PDO::FETCH_ASSOC);
 
-$public_capsules = $pdo->query(
-    "SELECT c.*, u.username AS owner_name FROM capsules c JOIN users u ON u.id=c.user_id
-     WHERE c.privacy_level='public' ORDER BY c.created_at DESC LIMIT 20"
-)->fetchAll(PDO::FETCH_ASSOC);
+$stmt_storage = $pdo->prepare(
+    "SELECT SUM(cf.file_size) AS total_bytes
+     FROM capsule_files cf
+     JOIN capsules c ON cf.capsule_id = c.id
+     WHERE c.user_id = :uid"
+);
+$stmt_storage->execute([':uid' => $user_id]);
+$storage_result = $stmt_storage->fetch(PDO::FETCH_ASSOC);
 
-$notif_q = $pdo->prepare("SELECT * FROM notifications WHERE user_id=:uid ORDER BY created_at DESC LIMIT 15");
-$notif_q->execute([':uid'=>$uid]);
-$notifications = $notif_q->fetchAll(PDO::FETCH_ASSOC);
-$unread_count  = count(array_filter($notifications, fn($n) => !$n['is_read']));
+$total_mb    = ($storage_result['total_bytes'] > 0) ? round($storage_result['total_bytes'] / 1048576, 2) : 0;
+$max_mb      = 500;
+$storage_pct = min(($total_mb / $max_mb) * 100, 100);
 
-$total_caps  = count($my_capsules);
-$opened_caps = count(array_filter($my_capsules, fn($c) => strtotime($c['open_date']) <= time()));
+// Stats
+$total_caps  = count($capsules);
+$opened_caps = count(array_filter($capsules, fn($c) => strtotime($c['open_date']) <= time()));
 $sealed_caps = $total_caps - $opened_caps;
-$total_files = array_sum(array_column($my_capsules, 'file_count'));
+$total_files = array_sum(array_column($capsules, 'file_count'));
+
+// Next unlocking capsule
+$next_capsule = null;
+foreach ($capsules as $c) {
+    if ($c['open_date'] > $current_date) { $next_capsule = $c; break; }
+}
+
+// Apply filter for the capsule grid
+$display_capsules = $capsules;
+$section_title    = "Your Time Capsules";
+if ($filter == 'sealed') {
+    $display_capsules = array_filter($capsules, fn($c) => strtotime($c['open_date']) > time());
+    $section_title    = "Sealed Capsules";
+} elseif ($filter == 'opened') {
+    $display_capsules = array_filter($capsules, fn($c) => strtotime($c['open_date']) <= time());
+    $section_title    = "Opened Capsules";
+} elseif ($filter == 'files') {
+    $display_capsules = array_filter($capsules, fn($c) => $c['file_count'] > 0);
+    $section_title    = "Capsules with Files";
+}
 
 function cd_str($open_date) {
     $diff = strtotime($open_date) - time();
     if ($diff <= 0) return null;
-    $d = floor($diff/86400); $h = floor(($diff%86400)/3600); $m = floor(($diff%3600)/60);
+    $d = floor($diff / 86400); $h = floor(($diff % 86400) / 3600); $m = floor(($diff % 3600) / 60);
     return $d > 0 ? "{$d}d {$h}h" : ($h > 0 ? "{$h}h {$m}m" : "{$m}m");
 }
-
-$page_titles = ['my'=>'My Capsules','create'=>'Create Capsule','shared'=>'Shared With Me','public'=>'Public Gallery','notifs'=>'Notifications'];
 ?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title><?= $page_titles[$tab] ?? 'My Vault' ?> | TimeCapsule</title>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dashboard | TimeCapsule</title>
   <link rel="stylesheet" href="../assets/css/style.css">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
   <style>
-    .create-grid { display:grid; grid-template-columns:1fr 1fr; gap:22px; align-items:start; }
-    @media(max-width:760px){.create-grid{grid-template-columns:1fr;}}
+
+    /* ── Clickable stat cards ── */
+    a.stat-card {
+      text-decoration: none;
+      cursor: pointer;
+      transition: transform .15s, border-color .15s, box-shadow .15s;
+    }
+    a.stat-card:hover {
+      transform: translateY(-3px);
+      border-color: var(--gold-border);
+      box-shadow: 0 6px 20px rgba(212,175,55,.18);
+    }
+    a.stat-card.active-filter {
+      border-color: var(--gold) !important;
+      background: var(--gold-dim) !important;
+      box-shadow: 0 0 0 2px rgba(212,175,55,.25);
+    }
+    a.stat-card.active-filter .stat-val { color: var(--gold); }
+
+    /* ── Pulsing edit badge on capsule card ── */
+    .edit-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--gold);
+      background: var(--gold-dim);
+      border: 1px solid var(--gold-border);
+      border-radius: 10px;
+      padding: 2px 7px;
+      text-transform: uppercase;
+      letter-spacing: .3px;
+      white-space: nowrap;
+      animation: badge-pulse 2s ease-in-out infinite;
+    }
+    @keyframes badge-pulse {
+      0%, 100% { opacity: 1; }
+      50%       { opacity: .55; }
+    }
+
+    /* ── Gold edit button ── */
+    .btn-edit {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 11px;
+      background: var(--gold);
+      color: #000;
+      font-size: 12px;
+      font-weight: 700;
+      border: none;
+      border-radius: 6px;
+      text-decoration: none;
+      cursor: pointer;
+      transition: opacity .15s, transform .1s;
+    }
+    .btn-edit:hover  { opacity: .85; transform: translateY(-1px); }
+    .btn-edit:active { transform: translateY(0); }
+
+    /* ── Active filter clear link ── */
+    .filter-clear {
+      font-size: 11.5px;
+      color: var(--gold);
+      text-decoration: none;
+      margin-left: 8px;
+      opacity: .8;
+    }
+    .filter-clear:hover { opacity: 1; }
+
   </style>
 </head>
 <body>
 <div class="app-layout">
   <div id="overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:99" onclick="closeSidebar()"></div>
 
+  <!-- ═══ SIDEBAR ═══ -->
   <aside class="sidebar" id="sidebar">
     <div class="sidebar-logo">
       <div class="logo-mark"><i class="fa-solid fa-hourglass-half"></i></div>
@@ -194,252 +212,229 @@ $page_titles = ['my'=>'My Capsules','create'=>'Create Capsule','shared'=>'Shared
     <nav class="sidebar-nav">
       <div class="nav-section">
         <div class="nav-label">Vault</div>
-        <a href="?tab=my"     class="nav-item <?= $tab=='my'    ?'active':'' ?>"><i class="fa-solid fa-box-archive"></i> My Capsules</a>
-        <a href="?tab=create" class="nav-item <?= $tab=='create'?'active':'' ?>"><i class="fa-solid fa-plus-circle"></i> Create Capsule</a>
-        <a href="?tab=shared" class="nav-item <?= $tab=='shared'?'active':'' ?>"><i class="fa-solid fa-share-nodes"></i> Shared With Me</a>
-        <a href="?tab=public" class="nav-item <?= $tab=='public'?'active':'' ?>"><i class="fa-solid fa-globe"></i> Public Gallery</a>
+        <a href="dashboard.php"      class="nav-item active"><i class="fa-solid fa-house"></i> Dashboard</a>
+        <a href="create_capsule.php" class="nav-item"><i class="fa-solid fa-plus-circle"></i> Create Capsule</a>
+        <a href="shared_vaults.php"  class="nav-item"><i class="fa-solid fa-share-nodes"></i> Shared With Me</a>
+        <a href="public_gallery.php" class="nav-item"><i class="fa-solid fa-globe"></i> Public Gallery</a>
       </div>
       <div class="nav-section">
         <div class="nav-label">Account</div>
-        <a href="?tab=notifs" class="nav-item <?= $tab=='notifs'?'active':'' ?>">
+        <a href="notifications.php" class="nav-item">
           <i class="fa-solid fa-bell"></i> Notifications
-          <?php if ($unread_count > 0): ?><span class="badge badge-red" style="margin-left:auto;font-size:9px"><?= $unread_count ?></span><?php endif; ?>
+          <?php if ($unread_count > 0): ?>
+            <span class="badge badge-red" style="margin-left:auto;font-size:9px"><?= $unread_count ?></span>
+          <?php endif; ?>
         </a>
+        <a href="account_settings.php" class="nav-item"><i class="fa-solid fa-gear"></i> Account Settings</a>
         <a href="../logout.php" class="nav-item danger"><i class="fa-solid fa-right-from-bracket"></i> Logout</a>
       </div>
     </nav>
     <div class="sidebar-footer">
       <div class="user-card">
-        <div class="user-avatar"><?= strtoupper(substr($_SESSION['username'],0,1)) ?></div>
-        <div><div class="user-name"><?= htmlspecialchars($_SESSION['username']) ?></div><div class="user-role">Vault Owner</div></div>
+        <div class="user-avatar"><?= strtoupper(substr($_SESSION['username'], 0, 1)) ?></div>
+        <div>
+          <div class="user-name"><?= htmlspecialchars($_SESSION['username']) ?></div>
+          <div class="user-role">Capsule Owner</div>
+        </div>
       </div>
     </div>
   </aside>
 
+  <!-- ═══ MAIN ═══ -->
   <div class="main-content">
     <header class="topbar">
       <button class="sidebar-toggle" onclick="openSidebar()"><i class="fa-solid fa-bars"></i></button>
-      <div class="topbar-title"><?= $page_titles[$tab] ?? 'My Vault' ?></div>
+      <div class="topbar-title">Dashboard</div>
       <div class="topbar-right"><?= htmlspecialchars($_SESSION['username']) ?></div>
     </header>
+
     <div class="page-body">
 
-      <?php if ($success): ?><div class="alert alert-success mb-16"><i class="fa-solid fa-circle-check"></i><?= htmlspecialchars($success) ?></div><?php endif; ?>
-      <?php if ($error):   ?><div class="alert alert-danger  mb-16"><i class="fa-solid fa-circle-exclamation"></i><?= htmlspecialchars($error) ?></div><?php endif; ?>
+      <?php if ($success): ?><div class="alert alert-success mb-16"><i class="fa-solid fa-circle-check"></i> <?= htmlspecialchars($success) ?></div><?php endif; ?>
+      <?php if ($error):   ?><div class="alert alert-danger  mb-16"><i class="fa-solid fa-circle-exclamation"></i> <?= htmlspecialchars($error) ?></div><?php endif; ?>
 
-      <?php /* ══ MY CAPSULES ══ */ if ($tab == 'my'): ?>
+      <!-- Welcome + Storage -->
       <div class="page-hdr">
-        <div><h2>My Capsules</h2><p><?= $total_caps ?> capsule<?= $total_caps!=1?'s':'' ?> in your vault</p></div>
-        <div class="page-hdr-actions"><a href="?tab=create" class="btn btn-primary btn-sm"><i class="fa-solid fa-plus"></i> New Capsule</a></div>
-      </div>
-      <div class="stats-grid">
-        <div class="stat-card"><div class="stat-icon si-gold"><i class="fa-solid fa-box-archive"></i></div><div><div class="stat-val"><?= $total_caps ?></div><div class="stat-label">Total</div></div></div>
-        <div class="stat-card"><div class="stat-icon si-orange"><i class="fa-solid fa-lock"></i></div><div><div class="stat-val"><?= $sealed_caps ?></div><div class="stat-label">Sealed</div></div></div>
-        <div class="stat-card"><div class="stat-icon si-green"><i class="fa-solid fa-lock-open"></i></div><div><div class="stat-val"><?= $opened_caps ?></div><div class="stat-label">Opened</div></div></div>
-        <div class="stat-card"><div class="stat-icon si-blue"><i class="fa-solid fa-paperclip"></i></div><div><div class="stat-val"><?= $total_files ?></div><div class="stat-label">Files</div></div></div>
-      </div>
-      <?php if (empty($my_capsules)): ?>
-        <div class="card"><div class="empty-state"><i class="fa-solid fa-box-open"></i><h3>No capsules yet</h3><p>Seal your first memory.</p><a href="?tab=create" class="btn btn-primary" style="margin-top:8px">Create Your First Capsule</a></div></div>
-      <?php else: ?>
-      <div class="capsules-grid">
-        <?php foreach ($my_capsules as $cap):
-          $open = strtotime($cap['open_date']) <= time();
-          $cd   = cd_str($cap['open_date']);
-          [$pb,$pi,$pl] = [
-            'public'  => ['badge-green','fa-globe', 'Public'],
-            'shared'  => ['badge-blue', 'fa-users', 'Shared'],
-            'private' => ['badge-gray', 'fa-lock',  'Private'],
-          ][$cap['privacy_level']] ?? ['badge-gray','fa-lock','Private'];
-        ?>
-        <div class="capsule-card" onclick="openDetail(<?= $cap['id'] ?>, true)">
-          <?php if ($cap['cover_image']): ?><img src="<?= htmlspecialchars($cap['cover_image']) ?>" class="capsule-cover" alt="">
-          <?php else: ?><div class="capsule-cover-blank"><i class="fa-solid fa-box-archive"></i></div><?php endif; ?>
-          <div class="capsule-body">
-            <div><div class="capsule-title"><?= htmlspecialchars($cap['title']) ?></div><div class="capsule-meta"><?= htmlspecialchars($cap['category']) ?> · <?= $cap['file_count'] ?> file<?= $cap['file_count']!=1?'s':'' ?></div></div>
-            <div class="capsule-badges">
-              <span class="badge <?= $pb ?>"><i class="fa-solid <?= $pi ?>"></i> <?= $pl ?></span>
-              <span class="badge <?= $open?'badge-green':'badge-gold' ?>"><i class="fa-solid <?= $open?'fa-lock-open':'fa-lock' ?>"></i> <?= $open?'Opened':'Sealed' ?></span>
-            </div>
-          </div>
-          <div class="capsule-footer">
-            <span class="countdown-label <?= !$cd?'opened':'' ?>"><i class="fa-solid <?= $cd?'fa-clock':'fa-lock-open' ?>"></i> <?= $cd ? 'Opens in '.$cd : 'Ready!' ?></span>
-            <span><?= date('M j, Y', strtotime($cap['open_date'])) ?></span>
+        <div>
+          <h2>Welcome back, <?= htmlspecialchars($_SESSION['username']) ?> 👋</h2>
+          <p>Your legacy is securely stored.</p>
+        </div>
+        <div style="text-align:right">
+          <div style="font-size:12px;color:var(--text-muted);margin-bottom:5px"><?= $total_mb ?> MB / <?= $max_mb ?> MB used</div>
+          <div style="width:200px;height:8px;background:var(--border-soft);border-radius:4px;overflow:hidden">
+            <div style="width:<?= $storage_pct ?>%;height:100%;background:var(--gold);border-radius:4px;transition:1s ease"></div>
           </div>
         </div>
-        <?php endforeach; ?>
       </div>
+
+      <!-- ── STAT CARDS (clickable → filter grid) ── -->
+      <div class="stats-grid">
+
+        <a href="dashboard.php?filter=all" class="stat-card <?= $filter=='all' ? 'active-filter' : '' ?>">
+          <div class="stat-icon si-gold"><i class="fa-solid fa-box-archive"></i></div>
+          <div><div class="stat-val"><?= $total_caps ?></div><div class="stat-label">Total Capsules</div></div>
+        </a>
+
+        <a href="dashboard.php?filter=sealed" class="stat-card <?= $filter=='sealed' ? 'active-filter' : '' ?>">
+          <div class="stat-icon si-orange"><i class="fa-solid fa-lock"></i></div>
+          <div><div class="stat-val"><?= $sealed_caps ?></div><div class="stat-label">Sealed</div></div>
+        </a>
+
+        <a href="dashboard.php?filter=opened" class="stat-card <?= $filter=='opened' ? 'active-filter' : '' ?>">
+          <div class="stat-icon si-green"><i class="fa-solid fa-lock-open"></i></div>
+          <div><div class="stat-val"><?= $opened_caps ?></div><div class="stat-label">Opened</div></div>
+        </a>
+
+        <a href="dashboard.php?filter=files" class="stat-card <?= $filter=='files' ? 'active-filter' : '' ?>">
+          <div class="stat-icon si-blue"><i class="fa-solid fa-paperclip"></i></div>
+          <div><div class="stat-val"><?= $total_files ?></div><div class="stat-label">Total Files</div></div>
+        </a>
+
+      </div>
+
+      <!-- Next Unlocking Banner -->
+      <?php if ($next_capsule): ?>
+        <div class="card" style="border-color:var(--gold-border);background:var(--gold-dim);margin-bottom:24px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
+          <div>
+            <div style="font-size:11px;color:var(--gold);text-transform:uppercase;font-weight:700;letter-spacing:.5px;margin-bottom:4px">Next Capsule Unlocks</div>
+            <div style="font-size:18px;font-weight:700;color:var(--text-primary)"><?= htmlspecialchars($next_capsule['title']) ?></div>
+          </div>
+          <div style="font-family:var(--ff-display);font-size:26px;color:var(--gold);font-weight:700">
+            <?= date("F j, Y", strtotime($next_capsule['open_date'])) ?> 🔒
+          </div>
+        </div>
+      <?php else: ?>
+        <div class="card" style="text-align:center;margin-bottom:24px">
+          <p style="color:var(--text-muted);margin-bottom:10px">No upcoming capsules. Start sealing memories!</p>
+          <a href="create_capsule.php" class="btn btn-primary btn-sm"><i class="fa-solid fa-plus"></i> Create New Capsule</a>
+        </div>
       <?php endif; ?>
 
-      <?php /* ══ CREATE ══ */ elseif ($tab == 'create'): ?>
-      <div class="page-hdr"><div><h2>Create Time Capsule</h2><p>Seal your memories for the future.</p></div></div>
-      <form action="?tab=create&action=create" method="POST" enctype="multipart/form-data">
-        <div class="create-grid">
-          <div style="display:flex;flex-direction:column;gap:18px">
-            <div class="card">
-              <div class="card-hdr"><div class="card-title">Capsule Details</div></div>
-              <div class="form-group"><label class="form-label">Title *</label><input type="text" class="form-control" name="title" placeholder="My graduation day…" required></div>
-              <div class="form-group"><label class="form-label">Description</label><textarea class="form-control" name="description" rows="3" placeholder="What is this capsule about?"></textarea></div>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
-                <div class="form-group" style="margin:0"><label class="form-label">Category</label>
-                  <select class="form-control" name="category">
-                    <?php foreach (['Personal','Family','Graduation','Birthday','Anniversary','Career','Travel','Friendship','Other'] as $cat): ?>
-                    <option><?= $cat ?></option>
-                    <?php endforeach; ?>
-                  </select>
+      <!-- ── CAPSULE GRID HEADER ── -->
+      <div class="page-hdr" style="margin-bottom:16px">
+        <div>
+          <h3 style="color:var(--text-primary);margin:0;display:inline"><?= $section_title ?></h3>
+          <?php if ($filter != 'all'): ?>
+            <a href="dashboard.php" class="filter-clear"><i class="fa-solid fa-xmark"></i> Clear filter</a>
+          <?php endif; ?>
+        </div>
+        <a href="create_capsule.php" class="btn btn-primary btn-sm"><i class="fa-solid fa-plus"></i> New Capsule</a>
+      </div>
+
+      <!-- ── CAPSULE GRID ── -->
+      <?php if (empty($display_capsules)): ?>
+        <div class="card">
+          <div class="empty-state">
+            <i class="fa-solid fa-box-open"></i>
+            <h3>
+              <?php
+                if ($filter == 'sealed')  echo 'No sealed capsules';
+                elseif ($filter == 'opened') echo 'No opened capsules yet';
+                elseif ($filter == 'files')  echo 'No capsules with files';
+                else echo 'Your vault is empty';
+              ?>
+            </h3>
+            <p>
+              <?php if ($filter == 'all'): ?>
+                Click "+ New Capsule" to seal your first memory.
+                <br><a href="create_capsule.php" class="btn btn-primary" style="margin-top:10px;display:inline-block">Create Your First Capsule</a>
+              <?php else: ?>
+                <a href="dashboard.php" class="filter-clear" style="font-size:13px">View all capsules</a>
+              <?php endif; ?>
+            </p>
+          </div>
+        </div>
+
+      <?php else: ?>
+        <div class="capsules-grid">
+          <?php foreach ($display_capsules as $cap):
+            $open          = strtotime($cap['open_date']) <= time();
+            $cd            = cd_str($cap['open_date']);
+
+            // 24-hour edit window check
+            $can_edit      = !empty($cap['created_at']) && (time() < strtotime($cap['created_at']) + 86400);
+            $edit_secs     = $can_edit ? max(0, strtotime($cap['created_at']) + 86400 - time()) : 0;
+            $edit_hrs      = floor($edit_secs / 3600);
+            $edit_mins     = floor(($edit_secs % 3600) / 60);
+
+            [$pb, $pi, $pl] = [
+              'public'  => ['badge-green', 'fa-globe',  'Public'],
+              'shared'  => ['badge-blue',  'fa-users',  'Shared'],
+              'private' => ['badge-gray',  'fa-lock',   'Private'],
+            ][$cap['privacy_level']] ?? ['badge-gray', 'fa-lock', 'Private'];
+          ?>
+          <div class="capsule-card">
+
+            <?php if ($cap['cover_image']): ?>
+              <img src="<?= htmlspecialchars($cap['cover_image']) ?>" class="capsule-cover" alt="">
+            <?php else: ?>
+              <div class="capsule-cover-blank"><i class="fa-solid fa-box-archive"></i></div>
+            <?php endif; ?>
+
+            <div class="capsule-body">
+              <div>
+                <!-- Title row with pulsing edit badge -->
+                <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:6px;margin-bottom:3px">
+                  <div class="capsule-title"><?= htmlspecialchars($cap['title']) ?></div>
+                  <?php if ($can_edit): ?>
+                    <span class="edit-badge" title="Edit window: <?= $edit_hrs ?>h <?= $edit_mins ?>m left">
+                      <i class="fa-solid fa-pen" style="font-size:8px"></i>
+                      <?= $edit_hrs ?>h <?= $edit_mins ?>m
+                    </span>
+                  <?php endif; ?>
                 </div>
-                <div class="form-group" style="margin:0"><label class="form-label">Unlock Date *</label>
-                  <input type="date" class="form-control" name="open_date" min="<?= date('Y-m-d', strtotime('+1 day')) ?>" required>
-                </div>
+                <div class="capsule-meta"><?= htmlspecialchars($cap['category']) ?> · <?= $cap['file_count'] ?> file<?= $cap['file_count'] != 1 ? 's' : '' ?></div>
+              </div>
+              <div class="capsule-badges">
+                <span class="badge <?= $pb ?>"><i class="fa-solid <?= $pi ?>"></i> <?= $pl ?></span>
+                <span class="badge <?= $open ? 'badge-green' : 'badge-gold' ?>">
+                  <i class="fa-solid <?= $open ? 'fa-lock-open' : 'fa-lock' ?>"></i> <?= $open ? 'Opened' : 'Sealed' ?>
+                </span>
               </div>
             </div>
-            <div class="card">
-              <div class="card-hdr"><div class="card-title">Privacy</div></div>
-              <?php foreach ([
-                ['public', 'fa-globe', 'Public',  'Visible to everyone in the public gallery.'],
-                ['shared', 'fa-users', 'Shared',  'Only users you invite can view this.'],
-                ['private','fa-lock',  'Private', 'Only you can see this capsule.'],
-              ] as [$v,$i,$l,$d]): ?>
-              <label class="privacy-opt">
-                <input type="radio" name="privacy_level" value="<?= $v ?>" <?= $v=='private'?'checked':'' ?>>
-                <i class="fa-solid <?= $i ?>" style="color:var(--gold);width:16px;text-align:center"></i>
-                <div><div class="privacy-opt-label"><?= $l ?></div><div class="privacy-opt-desc"><?= $d ?></div></div>
-              </label>
-              <?php endforeach; ?>
-            </div>
-          </div>
-          <div style="display:flex;flex-direction:column;gap:18px">
-            <div class="card">
-              <div class="card-hdr"><div class="card-title">Cover Image</div><span class="text-sm text-muted">Optional</span></div>
-              <label class="upload-zone">
-                <i class="fa-solid fa-image"></i><span>Click to upload cover image</span>
-                <input type="file" name="cover_image" accept="image/*" style="display:none" onchange="previewCover(this)">
-              </label>
-              <img id="cover-preview" style="display:none;width:100%;border-radius:var(--radius-sm);margin-top:10px;max-height:130px;object-fit:cover" alt="">
-            </div>
-            <div class="card">
-              <div class="card-hdr"><div class="card-title">Add Files</div><span class="text-sm text-muted">Photos, videos, docs</span></div>
-              <label class="upload-zone">
-                <i class="fa-solid fa-cloud-arrow-up"></i><span>Click to select files</span>
-                <input type="file" name="capsule_files[]" multiple style="display:none" onchange="showFiles(this)">
-              </label>
-              <div id="file-list" style="margin-top:10px"></div>
-            </div>
-            <button type="submit" class="btn btn-primary btn-lg btn-full"><i class="fa-solid fa-lock"></i> Seal This Capsule</button>
-          </div>
-        </div>
-      </form>
 
-      <?php /* ══ SHARED ══ */ elseif ($tab == 'shared'): ?>
-      <div class="page-hdr"><div><h2>Shared With Me</h2><p>Capsules others have shared with you.</p></div></div>
-      <?php if (empty($shared_capsules)): ?>
-        <div class="card"><div class="empty-state"><i class="fa-solid fa-share-nodes"></i><h3>Nothing shared yet</h3><p>No one has shared a capsule with you.</p></div></div>
-      <?php else: ?>
-      <div class="capsules-grid">
-        <?php foreach ($shared_capsules as $cap): $open=strtotime($cap['open_date'])<=time(); $cd=cd_str($cap['open_date']); ?>
-        <div class="capsule-card" onclick="openDetail(<?= $cap['id'] ?>, false)">
-          <?php if ($cap['cover_image']): ?><img src="<?= htmlspecialchars($cap['cover_image']) ?>" class="capsule-cover" alt="">
-          <?php else: ?><div class="capsule-cover-blank"><i class="fa-solid fa-share-nodes"></i></div><?php endif; ?>
-          <div class="capsule-body">
-            <div><div class="capsule-title"><?= htmlspecialchars($cap['title']) ?></div><div class="capsule-meta">by <?= htmlspecialchars($cap['owner_name']) ?> · <?= $cap['file_count'] ?> files</div></div>
-            <div class="capsule-badges">
-              <span class="badge badge-blue"><i class="fa-solid fa-users"></i> Shared</span>
-              <span class="badge <?= $open?'badge-green':'badge-gold' ?>"><i class="fa-solid <?= $open?'fa-lock-open':'fa-lock' ?>"></i> <?= $open?'Opened':'Sealed' ?></span>
+            <div class="capsule-footer">
+              <span class="countdown-label <?= !$cd ? 'opened' : '' ?>">
+                <i class="fa-solid <?= $cd ? 'fa-clock' : 'fa-lock-open' ?>"></i>
+                <?= $cd ? 'Opens in ' . $cd : 'Ready!' ?>
+              </span>
+
+              <div style="display:flex;gap:6px;align-items:center">
+
+                <?php if ($open): ?>
+                  <a href="view_capsule.php?id=<?= $cap['id'] ?>" class="btn btn-secondary btn-sm">
+                    <i class="fa-solid fa-lock-open"></i> Open
+                  </a>
+                <?php else: ?>
+                  <button class="btn btn-secondary btn-sm" disabled style="opacity:.4;cursor:not-allowed">
+                    <i class="fa-solid fa-lock"></i> Sealed
+                  </button>
+                <?php endif; ?>
+
+                <?php if ($can_edit): ?>
+                  <!-- Gold edit button — visible only within 24hr window -->
+                  <a href="create_capsule.php?edit=<?= $cap['id'] ?>"
+                     class="btn-edit"
+                     title="Edit this capsule (<?= $edit_hrs ?>h <?= $edit_mins ?>m remaining)">
+                    <i class="fa-solid fa-pen"></i> Edit
+                  </a>
+                <?php endif; ?>
+
+                <!-- Report / help button -->
+                <button class="btn btn-danger btn-sm"
+                        onclick="openReportModal(<?= $cap['id'] ?>, '<?= htmlspecialchars(addslashes($cap['title'])) ?>')"
+                        title="Request staff help">
+                  <i class="fa-solid fa-flag"></i>
+                </button>
+
+              </div>
             </div>
           </div>
-          <div class="capsule-footer">
-            <span class="countdown-label <?= !$cd?'opened':'' ?>"><?= $cd?'Opens in '.$cd:'Ready!' ?></span>
-            <span><?= date('M j, Y', strtotime($cap['open_date'])) ?></span>
-          </div>
+          <?php endforeach; ?>
         </div>
-        <?php endforeach; ?>
-      </div>
-      <?php endif; ?>
-
-      <?php /* ══ PUBLIC ══ */ elseif ($tab == 'public'): ?>
-      <div class="page-hdr"><div><h2>Public Gallery</h2><p>Capsules shared with the world.</p></div></div>
-      <?php if (empty($public_capsules)): ?>
-        <div class="card"><div class="empty-state"><i class="fa-solid fa-globe"></i><h3>No public capsules yet</h3></div></div>
-      <?php else: ?>
-      <div class="capsules-grid">
-        <?php foreach ($public_capsules as $cap): $open=strtotime($cap['open_date'])<=time(); $cd=cd_str($cap['open_date']); ?>
-        <div class="capsule-card" onclick="openDetail(<?= $cap['id'] ?>, false)">
-          <?php if ($cap['cover_image']): ?><img src="<?= htmlspecialchars($cap['cover_image']) ?>" class="capsule-cover" alt="">
-          <?php else: ?><div class="capsule-cover-blank"><i class="fa-solid fa-globe"></i></div><?php endif; ?>
-          <div class="capsule-body">
-            <div><div class="capsule-title"><?= htmlspecialchars($cap['title']) ?></div><div class="capsule-meta">by <?= htmlspecialchars($cap['owner_name']) ?></div></div>
-            <div class="capsule-badges">
-              <span class="badge badge-green"><i class="fa-solid fa-globe"></i> Public</span>
-              <span class="badge <?= $open?'badge-green':'badge-gold' ?>"><i class="fa-solid <?= $open?'fa-lock-open':'fa-lock' ?>"></i> <?= $open?'Open':'Sealed' ?></span>
-            </div>
-          </div>
-          <div class="capsule-footer">
-            <span class="countdown-label <?= !$cd?'opened':'' ?>"><?= $cd?'Opens in '.$cd:'Ready!' ?></span>
-            <span><?= date('M j, Y', strtotime($cap['open_date'])) ?></span>
-          </div>
-        </div>
-        <?php endforeach; ?>
-      </div>
-      <?php endif; ?>
-
-      <?php /* ══ NOTIFICATIONS ══ */ elseif ($tab == 'notifs'): ?>
-      <div class="page-hdr"><div><h2>Notifications</h2><p><?= $unread_count ?> unread</p></div></div>
-      <div class="card">
-        <?php if (empty($notifications)): ?>
-          <div class="empty-state"><i class="fa-solid fa-bell-slash"></i><h3>No notifications</h3><p>You're all caught up!</p></div>
-        <?php else: ?>
-        <?php foreach ($notifications as $n): ?>
-        <div class="<?= !$n['is_read']?'notif-unread':'' ?>" style="display:flex;align-items:flex-start;gap:12px;padding:14px 2px;border-bottom:1px solid var(--border-soft)">
-          <div style="width:30px;height:30px;background:var(--gold-dim);border-radius:50%;display:flex;align-items:center;justify-content:center;color:var(--gold);font-size:11px;flex-shrink:0;margin-top:2px"><i class="fa-solid fa-bell"></i></div>
-          <div style="flex:1">
-            <div style="font-size:13px;<?= !$n['is_read']?'font-weight:600':'' ?>"><?= htmlspecialchars($n['message']) ?></div>
-            <div style="font-size:11px;color:var(--text-muted);margin-top:3px"><?= date('M j, Y · h:i A', strtotime($n['created_at'])) ?></div>
-          </div>
-          <?php if (!$n['is_read']): ?>
-            <a href="?tab=notifs&action=read_notif&id=<?= $n['id'] ?>" class="btn btn-secondary btn-sm" style="flex-shrink:0">Mark Read</a>
-          <?php else: ?><span class="badge badge-gray" style="flex-shrink:0">Read</span><?php endif; ?>
-        </div>
-        <?php endforeach; ?>
-        <?php endif; ?>
-      </div>
       <?php endif; ?>
 
     </div>
-  </div>
-</div>
-
-<!-- ═══ DETAIL MODAL ═══ -->
-<div class="modal-overlay" id="modal-detail">
-  <div class="modal" style="max-width:560px">
-    <div class="modal-header">
-      <div class="modal-title" id="detail-title">Capsule</div>
-      <button class="modal-close" onclick="closeModal('modal-detail')"><i class="fa-solid fa-xmark"></i></button>
-    </div>
-    <div class="modal-body" id="detail-body"></div>
-    <div class="modal-footer" id="detail-footer"></div>
-  </div>
-</div>
-
-<!-- ═══ SHARE MODAL ═══ -->
-<div class="modal-overlay" id="modal-share">
-  <div class="modal">
-    <div class="modal-header">
-      <div class="modal-title">Share Capsule</div>
-      <button class="modal-close" onclick="closeModal('modal-share')"><i class="fa-solid fa-xmark"></i></button>
-    </div>
-    <form method="POST" action="?tab=my&action=share">
-      <div class="modal-body">
-        <input type="hidden" name="action" value="share">
-        <input type="hidden" name="capsule_id" id="share-id">
-        <div class="form-group">
-          <label class="form-label">Username or Email of recipient</label>
-          <input type="text" class="form-control" name="share_email" placeholder="friend or friend@example.com" required>
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button type="button" class="btn btn-secondary" onclick="closeModal('modal-share')">Cancel</button>
-        <button type="submit" class="btn btn-primary"><i class="fa-solid fa-share-nodes"></i> Share</button>
-      </div>
-    </form>
   </div>
 </div>
 
@@ -447,91 +442,39 @@ $page_titles = ['my'=>'My Capsules','create'=>'Create Capsule','shared'=>'Shared
 <div class="modal-overlay" id="modal-report">
   <div class="modal">
     <div class="modal-header">
-      <div class="modal-title">Report Capsule</div>
+      <div class="modal-title">Request Staff Help</div>
       <button class="modal-close" onclick="closeModal('modal-report')"><i class="fa-solid fa-xmark"></i></button>
     </div>
-    <form method="POST" action="?tab=public&action=report">
+    <form method="POST" action="dashboard.php">
       <div class="modal-body">
-        <input type="hidden" name="action" value="report">
-        <input type="hidden" name="capsule_id" id="report-id">
+        <p style="font-size:13px;color:var(--text-muted);margin-bottom:14px">
+          Having an issue with: <strong id="modal-cap-title" style="color:var(--text-primary)"></strong>
+        </p>
+        <input type="hidden" name="capsule_id" id="modal-cap-id">
         <div class="form-group">
-          <label class="form-label">Reason *</label>
-          <select class="form-control" name="reason" required>
-            <option>Inappropriate content</option>
-            <option>Spam</option>
-            <option>Copyright violation</option>
-            <option>Other</option>
-          </select>
+          <label class="form-label">Describe the problem</label>
+          <textarea class="form-control" name="reason" rows="4" placeholder="e.g. My video won't play..." required></textarea>
         </div>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" onclick="closeModal('modal-report')">Cancel</button>
-        <button type="submit" class="btn btn-danger"><i class="fa-solid fa-flag"></i> Submit Report</button>
+        <button type="submit" name="submit_report" class="btn btn-danger"><i class="fa-solid fa-flag"></i> Submit Report</button>
       </div>
     </form>
   </div>
 </div>
 
 <script>
-const MY_UID = <?= $uid ?>;
-const CAPS   = <?= json_encode(array_merge($my_capsules, $shared_capsules, $public_capsules)) ?>;
+function openSidebar()  { document.getElementById('sidebar').classList.add('open');    document.getElementById('overlay').style.display = 'block'; }
+function closeSidebar() { document.getElementById('sidebar').classList.remove('open'); document.getElementById('overlay').style.display = 'none'; }
+function openModal(id)  { document.getElementById(id).classList.add('open');    document.body.style.overflow = 'hidden'; }
+function closeModal(id) { document.getElementById(id).classList.remove('open'); document.body.style.overflow = ''; }
+document.querySelectorAll('.modal-overlay').forEach(m => m.addEventListener('click', e => { if (e.target === m) closeModal(m.id); }));
 
-function openSidebar()  { document.getElementById('sidebar').classList.add('open');    document.getElementById('overlay').style.display='block'; }
-function closeSidebar() { document.getElementById('sidebar').classList.remove('open'); document.getElementById('overlay').style.display='none';  }
-function openModal(id)  { document.getElementById(id).classList.add('open');    document.body.style.overflow='hidden'; }
-function closeModal(id) { document.getElementById(id).classList.remove('open'); document.body.style.overflow=''; }
-document.querySelectorAll('.modal-overlay').forEach(m => m.addEventListener('click', e => { if(e.target===m) closeModal(m.id); }));
-
-function openDetail(id, isOwner) {
-  const cap  = CAPS.find(c => c.id == id); if (!cap) return;
-  const open = new Date(cap.open_date) <= new Date();
-  const diff = new Date(cap.open_date) - new Date();
-  const d=Math.floor(diff/86400000), h=Math.floor((diff%86400000)/3600000), m=Math.floor((diff%3600000)/60000);
-  const cd = diff > 0 ? (d>0?`${d}d ${h}h`:h>0?`${h}h ${m}m`:`${m}m`) : null;
-  const privMeta = {public:['badge-green','fa-globe','Public'],shared:['badge-blue','fa-users','Shared'],private:['badge-gray','fa-lock','Private']}[cap.privacy_level]||['badge-gray','fa-lock','Private'];
-
-  document.getElementById('detail-title').textContent = cap.title;
-  document.getElementById('detail-body').innerHTML = `
-    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px">
-      <span class="badge ${privMeta[0]}"><i class="fa-solid ${privMeta[1]}"></i> ${privMeta[2]}</span>
-      <span class="badge ${open?'badge-green':'badge-gold'}"><i class="fa-solid ${open?'fa-lock-open':'fa-lock'}"></i> ${open?'Opened':'Sealed'}</span>
-      <span class="badge badge-gray"><i class="fa-solid fa-calendar"></i> ${new Date(cap.open_date).toLocaleDateString('en-US',{year:'numeric',month:'short',day:'numeric'})}</span>
-    </div>
-    ${cap.description?`<p style="color:var(--text-secondary);font-size:13.5px;margin-bottom:14px;line-height:1.65">${cap.description}</p>`:''}
-    ${!open?`<div style="text-align:center;padding:20px;background:var(--gold-dim);border:1px solid var(--gold-border);border-radius:var(--radius);margin-bottom:14px">
-      <div style="font-size:28px;color:var(--gold);margin-bottom:6px"><i class="fa-solid fa-lock"></i></div>
-      <div style="font-family:var(--ff-display);font-size:24px;color:var(--gold);font-weight:700">${cd}</div>
-      <div style="font-size:11.5px;color:var(--text-muted);margin-top:4px">until this capsule opens</div>
-    </div>`:''}
-    <div style="font-size:12px;color:var(--text-muted)">Category: <strong style="color:var(--text-secondary)">${cap.category}</strong> &nbsp;·&nbsp; Files: <strong style="color:var(--text-secondary)">${cap.file_count}</strong></div>`;
-
-  const footer = document.getElementById('detail-footer');
-  footer.innerHTML = '';
-  if (isOwner && cap.user_id == MY_UID) {
-    footer.innerHTML += `<button class="btn btn-secondary btn-sm" onclick="openShareModal(${id})"><i class="fa-solid fa-share-nodes"></i> Share</button>`;
-    footer.innerHTML += `<a href="?tab=my&action=delete&id=${id}" class="btn btn-danger btn-sm" onclick="return confirm('Delete this capsule?')"><i class="fa-solid fa-trash"></i> Delete</a>`;
-  } else {
-    footer.innerHTML += `<button class="btn btn-danger btn-sm" onclick="openReportModal(${id})"><i class="fa-solid fa-flag"></i> Report</button>`;
-  }
-  footer.innerHTML += `<button class="btn btn-secondary btn-sm" onclick="closeModal('modal-detail')">Close</button>`;
-  openModal('modal-detail');
-}
-
-function openShareModal(id) { closeModal('modal-detail'); document.getElementById('share-id').value=id; openModal('modal-share'); }
-function openReportModal(id){ closeModal('modal-detail'); document.getElementById('report-id').value=id; openModal('modal-report'); }
-
-function previewCover(input) {
-  const img = document.getElementById('cover-preview');
-  if (input.files[0]) { img.src = URL.createObjectURL(input.files[0]); img.style.display='block'; }
-}
-function showFiles(input) {
-  const el = document.getElementById('file-list'); el.innerHTML='';
-  const icons = {image:'fa-image',video:'fa-film',audio:'fa-music',application:'fa-file-pdf',text:'fa-file-lines'};
-  for (const f of input.files) {
-    const icon = icons[f.type.split('/')[0]] || 'fa-file';
-    const size = f.size<1048576?(f.size/1024).toFixed(1)+' KB':(f.size/1048576).toFixed(1)+' MB';
-    el.innerHTML += `<div class="file-preview-item"><i class="fa-solid ${icon}"></i><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${f.name}</span><span style="color:var(--text-muted);font-size:11px">${size}</span></div>`;
-  }
+function openReportModal(id, title) {
+    document.getElementById('modal-cap-id').value          = id;
+    document.getElementById('modal-cap-title').textContent = title;
+    openModal('modal-report');
 }
 </script>
 </body>

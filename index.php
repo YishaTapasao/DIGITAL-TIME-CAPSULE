@@ -52,6 +52,6 @@
   <div class="feature-card"><div class="feature-icon"><i class="fa-solid fa-shield-halved"></i></div><h3>Moderated Platform</h3><p>Staff keeps the gallery safe and content appropriate.</p></div>
   <div class="feature-card"><div class="feature-icon"><i class="fa-solid fa-bell"></i></div><h3>Notifications</h3><p>Get notified when someone shares a capsule with you.</p></div>
 </div>
-<footer>&copy; <?= date('Y') ?> TimeCapsule &mdash; Preserving memories, one vault at a time.</footer>
+<footer>&copy; <?= date('Y') ?> TimeCapsule &mdash; Preserving memories, one capsule at a time.</footer>
 </body>
 </html>
