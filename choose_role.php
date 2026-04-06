@@ -22,10 +22,6 @@
       <div class="role-card-title">👤 Vault Owner <span style="color:var(--text-muted);font-size:11px;font-weight:400">(User)</span></div>
       <div class="role-card-desc">Create your own time capsules, upload memories, and share them with the world.</div>
     </a>
-    <a href="register.php?role=staff" class="role-card">
-      <div class="role-card-title">🛡️ Moderator <span style="color:var(--text-muted);font-size:11px;font-weight:400">(Staff)</span></div>
-      <div class="role-card-desc">Help keep the public gallery safe by reviewing reports and removing bad content.</div>
-    </a>
   </div>
 
   <p style="text-align:center;margin-top:20px;font-size:13px;color:var(--text-secondary)">

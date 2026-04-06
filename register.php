@@ -2,15 +2,12 @@
 require 'includes/db_connect.php';
 $error   = "";
 $success = "";
-$role    = isset($_GET['role']) ? $_GET['role'] : 'user';
 
 if ($_SERVER["REQUEST_METHOD"] == "POST") {
     $username = $_POST['username'];
     $email    = $_POST['email'];
     $password = $_POST['password'];
     $confirm  = $_POST['confirm_password'];
-    $role     = $_POST['role'];
-    $staff_id = ($role == 'staff') ? ($_POST['staff_id'] ?? null) : null;
 
     if ($password !== $confirm) {
         $error = "Passwords do not match. Please try again.";
@@ -20,22 +17,19 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
         if ($check->rowCount() > 0) {
             $error = "An account with that email already exists!";
         } else {
-            $hashed  = password_hash($password, PASSWORD_DEFAULT);
-            $status  = ($role == 'staff') ? 'pending' : 'active';
+            $hashed = password_hash($password, PASSWORD_DEFAULT);
             try {
                 $stmt = $pdo->prepare(
-                    "INSERT INTO users (username, email, password, role, staff_id, status)
-                     VALUES (:username, :email, :password, :role, :staff_id, :status)"
+                    "INSERT INTO users (username, email, password, role, status)
+                     VALUES (:username, :email, :password, 'user', 'active')"
                 );
                 $stmt->execute([
-                    ':username' => $username, ':email'    => $email,
-                    ':password' => $hashed,   ':role'     => $role,
-                    ':staff_id' => $staff_id, ':status'   => $status
+                    ':username' => $username,
+                    ':email'    => $email,
+                    ':password' => $hashed,
                 ]);
-                log_activity($pdo, $pdo->lastInsertId(), "Created a new $role account.");
-                $success = ($role == 'staff')
-                    ? "Account created! Please wait for Admin approval before logging in."
-                    : "Vault registered successfully! You can now log in immediately.";
+                log_activity($pdo, $pdo->lastInsertId(), "Created a new user account.");
+                $success = "Vault registered successfully! You can now log in.";
             } catch (PDOException $e) {
                 $error = "Error: " . $e->getMessage();
             }
@@ -59,7 +53,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
     <div><div class="auth-logo-name">TimeCapsule</div><div class="auth-logo-sub">Create account</div></div>
   </div>
   <div class="auth-title">Join the Vault</div>
-  <p class="auth-sub">Registering as: <strong style="color:var(--gold);text-transform:capitalize"><?= htmlspecialchars($role) ?></strong></p>
+  <p class="auth-sub">Create your free account and start preserving memories.</p>
 
   <?php if ($error): ?>
     <div class="alert alert-danger"><i class="fa-solid fa-circle-exclamation"></i><?= htmlspecialchars($error) ?></div>
@@ -71,8 +65,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
       <a href="login.php" class="btn btn-primary btn-sm">Go to Login →</a>
     </div>
   <?php else: ?>
-  <form action="register.php?role=<?= htmlspecialchars($role) ?>" method="POST">
-    <input type="hidden" name="role" value="<?= htmlspecialchars($role) ?>">
+  <form action="register.php" method="POST">
     <div class="form-group">
       <label class="form-label">Username</label>
       <input type="text" class="form-control" name="username" placeholder="yourname" required>
@@ -81,12 +74,6 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
       <label class="form-label">Email Address</label>
       <input type="email" class="form-control" name="email" placeholder="you@example.com" required>
     </div>
-    <?php if ($role == 'staff'): ?>
-    <div class="form-group">
-      <label class="form-label" style="color:var(--gold)">Staff ID Badge Number</label>
-      <input type="text" class="form-control" name="staff_id" placeholder="Badge number" required>
-    </div>
-    <?php endif; ?>
     <div class="form-group">
       <label class="form-label">Password</label>
       <input type="password" class="form-control" name="password" placeholder="At least 8 characters" required>
@@ -105,7 +92,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
     Already have a vault? <a href="login.php" style="font-weight:700">Login Here</a>
   </p>
   <p style="text-align:center;margin-top:8px;font-size:12px">
-    <a href="choose_role.php" style="color:var(--text-muted)">← Change Role</a>
+    <a href="index.php" style="color:var(--text-muted)">← Back to Home</a>
   </p>
 </div>
 </body>

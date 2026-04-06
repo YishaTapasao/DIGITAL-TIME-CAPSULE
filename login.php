@@ -73,7 +73,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
 
   <p style="text-align:center;margin-top:22px;font-size:13px;color:var(--text-secondary)">
     Don't have a vault yet?<br>
-    <a href="choose_role.php" style="font-weight:700">Register Here</a>
+    <a href="register.php" style="font-weight:700">Register Here</a>
   </p>
   <p style="text-align:center;margin-top:10px;font-size:12px">
     <a href="index.php" style="color:var(--text-muted)">← Back to Home</a>

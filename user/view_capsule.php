@@ -92,6 +92,79 @@ $is_owner = ($capsule['user_id'] == $user_id);
     .locked-box h2  { color: var(--gold); margin-bottom: 10px; }
     .locked-box p   { color: var(--text-muted); font-size: 1rem; }
     .locked-date    { font-family: var(--ff-display); font-size: 2rem; color: var(--gold); font-weight: 700; margin-top: 16px; display: block; }
+
+    /* ── Lightbox ── */
+    .media-inner img {
+      cursor: zoom-in;
+      transition: opacity .2s, transform .2s;
+    }
+    .media-inner img:hover {
+      opacity: .85;
+      transform: scale(1.03);
+    }
+
+    #lightbox {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      background: rgba(0, 0, 0, .93);
+      justify-content: center;
+      align-items: center;
+      padding: 20px;
+    }
+    #lightbox.active {
+      display: flex;
+      animation: lbFadeIn .2s ease;
+    }
+    @keyframes lbFadeIn {
+      from { opacity: 0; }
+      to   { opacity: 1; }
+    }
+
+    #lightbox img {
+      max-width: 92vw;
+      max-height: 90vh;
+      object-fit: contain;
+      border-radius: 6px;
+      box-shadow: 0 8px 60px rgba(0, 0, 0, .8);
+      animation: lbZoomIn .25s cubic-bezier(.22, .68, 0, 1.2);
+      user-select: none;
+    }
+    @keyframes lbZoomIn {
+      from { transform: scale(.88); opacity: 0; }
+      to   { transform: scale(1);   opacity: 1; }
+    }
+
+    #lightbox-close {
+      position: fixed;
+      top: 18px;
+      right: 22px;
+      font-size: 1.4rem;
+      color: #fff;
+      cursor: pointer;
+      background: rgba(255, 255, 255, .12);
+      border: none;
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: background .2s;
+      z-index: 10000;
+    }
+    #lightbox-close:hover { background: rgba(255, 255, 255, .28); }
+
+    #lightbox-caption {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      color: rgba(255,255,255,.6);
+      font-size: .85rem;
+      pointer-events: none;
+    }
   </style>
 </head>
 <body>
@@ -211,7 +284,12 @@ $is_owner = ($capsule['user_id'] == $user_id);
               <div class="media-card">
                 <div class="media-inner">
                   <?php if ($file['file_type'] == 'image'): ?>
-                    <img src="<?= htmlspecialchars($file['file_path']) ?>" alt="Memory">
+                    <img
+                      src="<?= htmlspecialchars($file['file_path']) ?>"
+                      alt="Memory"
+                      onclick="openLightbox(this.src)"
+                      title="Click to enlarge"
+                    >
                   <?php elseif ($file['file_type'] == 'video'): ?>
                     <video controls>
                       <source src="<?= htmlspecialchars($file['file_path']) ?>" type="video/mp4">
@@ -243,6 +321,15 @@ $is_owner = ($capsule['user_id'] == $user_id);
 
     </div>
   </div>
+</div>
+
+<!-- ═══ LIGHTBOX ═══ -->
+<div id="lightbox" onclick="closeLightbox()">
+  <button id="lightbox-close" onclick="closeLightbox()" title="Close (Esc)">
+    <i class="fa-solid fa-xmark"></i>
+  </button>
+  <img id="lightbox-img" src="" alt="Full view">
+  <div id="lightbox-caption">Click anywhere or press Esc to close</div>
 </div>
 
 <?php if ($is_owner && !$is_locked): ?>
@@ -277,6 +364,27 @@ function openModal(id)  { document.getElementById(id).classList.add('open');    
 function closeModal(id) { document.getElementById(id).classList.remove('open'); document.body.style.overflow = ''; }
 document.querySelectorAll('.modal-overlay').forEach(m => m.addEventListener('click', e => { if (e.target === m) closeModal(m.id); }));
 function openShareModal() { openModal('modal-share'); }
+
+// ── Lightbox ──
+function openLightbox(src) {
+  const lb = document.getElementById('lightbox');
+  document.getElementById('lightbox-img').src = src;
+  lb.classList.add('active');
+  document.body.style.overflow = 'hidden';
+}
+
+function closeLightbox() {
+  document.getElementById('lightbox').classList.remove('active');
+  document.body.style.overflow = '';
+}
+
+// Prevent closing when clicking the image itself
+document.getElementById('lightbox-img').addEventListener('click', e => e.stopPropagation());
+
+// Close on Escape key
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') closeLightbox();
+});
 </script>
 </body>
 </html>

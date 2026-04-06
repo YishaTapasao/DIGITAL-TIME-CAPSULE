@@ -36,7 +36,6 @@ $stmt_users->execute([':uid' => $user_id]);
 $all_users = $stmt_users->fetchAll(PDO::FETCH_ASSOC);
 
 // ── CHECK IF WE ARE IN EDIT MODE ────────────────────────────
-// ?edit=ID  — only allowed within 24 hrs of creation, by the owner
 if (isset($_GET['edit'])) {
     $edit_cap_id = (int)$_GET['edit'];
     $stmt_edit = $pdo->prepare(
@@ -50,7 +49,6 @@ if (isset($_GET['edit'])) {
         exit();
     }
 
-    // Check 24-hour window
     $sealed_at   = strtotime($edit_cap['created_at']);
     $edit_cutoff = $sealed_at + (24 * 3600);
     if (time() > $edit_cutoff) {
@@ -71,6 +69,9 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
     $is_edit       = isset($_POST['is_edit']) && $_POST['is_edit'] == '1';
     $post_cap_id   = (int)($_POST['capsule_id']   ?? 0);
 
+    // Files to delete (edit mode)
+    $delete_file_ids = isset($_POST['delete_file_ids']) ? array_map('intval', (array)$_POST['delete_file_ids']) : [];
+
     if (!$title || !$open_date) {
         $error = "Title and unlock date are required.";
         if ($is_edit) $edit_mode = true;
@@ -85,7 +86,6 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
         // ── EDIT EXISTING CAPSULE ──────────────────────────
         if ($is_edit && $post_cap_id > 0) {
 
-            // Re-verify 24hr window server-side
             $stmt_chk = $pdo->prepare("SELECT created_at, cover_image FROM capsules WHERE id = :id AND user_id = :uid");
             $stmt_chk->execute([':id' => $post_cap_id, ':uid' => $user_id]);
             $chk = $stmt_chk->fetch(PDO::FETCH_ASSOC);
@@ -93,15 +93,32 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
             if (!$chk || time() > strtotime($chk['created_at']) + 86400) {
                 $error = "Edit window has expired. This capsule is now permanently sealed.";
             } else {
-                $cover_image_path = $chk['cover_image']; // keep existing by default
 
-                // New cover image uploaded?
+                // ── DELETE MARKED FILES ────────────────────
+                if (!empty($delete_file_ids)) {
+                    $placeholders = implode(',', array_fill(0, count($delete_file_ids), '?'));
+                    $stmt_get_files = $pdo->prepare(
+                        "SELECT id, file_path FROM capsule_files WHERE capsule_id = ? AND id IN ($placeholders)"
+                    );
+                    $stmt_get_files->execute(array_merge([$post_cap_id], $delete_file_ids));
+                    $files_to_delete = $stmt_get_files->fetchAll(PDO::FETCH_ASSOC);
+
+                    foreach ($files_to_delete as $ftd) {
+                        if ($ftd['file_path'] && file_exists($ftd['file_path'])) {
+                            @unlink($ftd['file_path']);
+                        }
+                        $pdo->prepare("DELETE FROM capsule_files WHERE id = ? AND capsule_id = ?")
+                            ->execute([$ftd['id'], $post_cap_id]);
+                    }
+                }
+
+                $cover_image_path = $chk['cover_image'];
+
                 if (!empty($_FILES['cover_image']['tmp_name'])) {
                     $ext = strtolower(pathinfo($_FILES['cover_image']['name'], PATHINFO_EXTENSION));
                     if (in_array($ext, ['jpg','jpeg','png','webp','gif'])) {
                         $dir = '../assets/uploads/';
                         if (!is_dir($dir)) mkdir($dir, 0755, true);
-                        // Delete old cover
                         if ($chk['cover_image'] && file_exists($chk['cover_image'])) @unlink($chk['cover_image']);
                         $cover_name       = 'cover_' . uniqid('', true) . '.' . $ext;
                         $cover_image_path = $dir . $cover_name;
@@ -119,7 +136,6 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
                     ':cover' => $cover_image_path, ':id' => $post_cap_id, ':uid' => $user_id,
                 ]);
 
-                // Add new files if uploaded
                 if (!empty($_FILES['capsule_files']['name'][0])) {
                     $allowed = ['jpg','jpeg','png','gif','webp','mp4','mov','avi','mp3','wav','pdf','doc','docx','txt'];
                     $dir = '../assets/uploads/';
@@ -139,7 +155,6 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
                     }
                 }
 
-                // Re-sync shares if privacy changed
                 if ($privacy_level == 'shared' && !empty($_POST['shared_users'])) {
                     $pdo->prepare("DELETE FROM capsule_shares WHERE capsule_id = :cid")->execute([':cid' => $post_cap_id]);
                     foreach ($_POST['shared_users'] as $friend_id) {
@@ -182,7 +197,6 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
 
                 log_activity($pdo, $user_id, "Sealed a new Time Capsule: $title");
 
-                // Handle sharing
                 if ($privacy_level == 'shared' && !empty($_POST['shared_users'])) {
                     foreach ($_POST['shared_users'] as $friend_id) {
                         $pdo->prepare("INSERT INTO capsule_shares (capsule_id, shared_with_user_id) VALUES (:cid, :fid)")
@@ -192,7 +206,6 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
                     }
                 }
 
-                // Handle files
                 if (!empty($_FILES['capsule_files']['name'][0])) {
                     $allowed = ['jpg','jpeg','png','gif','webp','mp4','mov','avi','mp3','wav','pdf','doc','docx','txt'];
                     $dir = '../assets/uploads/';
@@ -213,7 +226,6 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
                     }
                 }
 
-                // ── REDIRECT TO DASHBOARD after sealing ──
                 header("Location: dashboard.php?success=sealed");
                 exit();
 
@@ -224,15 +236,14 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
     }
 }
 
-// If in edit mode, re-fetch capsule data (for pre-filling form)
+// If in edit mode, re-fetch capsule data
 if ($edit_mode && $edit_cap) {
     $sealed_at   = strtotime($edit_cap['created_at']);
     $edit_cutoff = $sealed_at + 86400;
-    $time_left   = $edit_cutoff - time(); // seconds remaining
+    $time_left   = $edit_cutoff - time();
     $hrs_left    = floor($time_left / 3600);
     $min_left    = floor(($time_left % 3600) / 60);
 
-    // Fetch existing files for this capsule
     $stmt_existing_files = $pdo->prepare("SELECT * FROM capsule_files WHERE capsule_id = :cid");
     $stmt_existing_files->execute([':cid' => $edit_cap['id']]);
     $existing_files = $stmt_existing_files->fetchAll(PDO::FETCH_ASSOC);
@@ -248,7 +259,6 @@ if ($edit_mode && $edit_cap) {
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
   <style>
 
-    /* ── Two-column create grid ── */
     .create-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -257,7 +267,6 @@ if ($edit_mode && $edit_cap) {
     }
     @media (max-width: 760px) { .create-grid { grid-template-columns: 1fr; } }
 
-    /* ── 24-hour edit banner ── */
     .edit-banner {
       display: flex;
       align-items: center;
@@ -279,7 +288,6 @@ if ($edit_mode && $edit_cap) {
       letter-spacing: 1px;
     }
 
-    /* ── Upload zones — fixed alignment ── */
     .upload-zone {
       display: flex;
       flex-direction: column;
@@ -300,7 +308,6 @@ if ($edit_mode && $edit_cap) {
     .upload-zone span { font-size: 13px; color: var(--text-muted); display: block; }
     .upload-zone small { font-size: 11px; color: var(--text-muted); opacity: .7; display: block; }
 
-    /* Cover image preview — clean, no overflow */
     .cover-preview-wrap {
       position: relative;
       margin-top: 12px;
@@ -327,7 +334,6 @@ if ($edit_mode && $edit_cap) {
     }
     .cover-preview-remove:hover { background: #e53e3e; }
 
-    /* File list items */
     .file-preview-item {
       display: flex;
       align-items: center;
@@ -356,12 +362,32 @@ if ($edit_mode && $edit_cap) {
       margin-bottom: 6px;
       font-size: 13px;
       color: var(--text-secondary);
+      transition: opacity .2s, border-color .2s;
+    }
+    .existing-file-item.marked-delete {
+      opacity: .45;
+      border-color: #ef4444;
+      background: rgba(239,68,68,.04);
     }
     .existing-file-item i { color: var(--gold); font-size: 14px; flex-shrink: 0; }
     .existing-file-item .ef-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .existing-file-badge { font-size: 10px; background: var(--gold-dim); color: var(--gold); border: 1px solid var(--gold-border); padding: 2px 7px; border-radius: 10px; font-weight: 700; flex-shrink: 0; }
 
-    /* Privacy options */
+    /* Delete file button */
+    .file-delete-btn {
+      background: none;
+      border: 1px solid var(--border-soft);
+      color: var(--text-muted);
+      border-radius: 50%;
+      width: 24px; height: 24px;
+      display: flex; align-items: center; justify-content: center;
+      cursor: pointer; font-size: 11px; flex-shrink: 0;
+      transition: background .15s, color .15s, border-color .15s;
+    }
+    .file-delete-btn:hover { background: #ef4444; color: #fff; border-color: #ef4444; }
+    .file-delete-btn.undo { background: rgba(212,175,55,.15); color: var(--gold); border-color: var(--gold-border); }
+    .file-delete-btn.undo:hover { background: var(--gold); color: #000; }
+
     .privacy-opt {
       display: flex;
       align-items: flex-start;
@@ -384,7 +410,6 @@ if ($edit_mode && $edit_cap) {
       80%      { transform: translateX(4px); }
     }
 
-    /* ── Tag popup list items ── */
     .tag-list-item {
       display: flex; align-items: center; gap: 12px;
       padding: 10px 18px; cursor: pointer; transition: background .12s;
@@ -408,7 +433,6 @@ if ($edit_mode && $edit_cap) {
     .tag-list-item.selected .tli-check {
       background: var(--gold); border-color: var(--gold); color: #000;
     }
-    /* Tagged chips inside the Shared option row */
     .tagged-chip-sm {
       display: inline-flex; align-items: center; gap: 4px;
       padding: 3px 8px 3px 5px; background: var(--gold); color: #000;
@@ -483,7 +507,6 @@ if ($edit_mode && $edit_cap) {
         <div class="alert alert-danger mb-16"><i class="fa-solid fa-circle-exclamation"></i> <?= htmlspecialchars($error) ?></div>
       <?php endif; ?>
 
-      <!-- 24-hour edit banner -->
       <?php if ($edit_mode): ?>
         <div class="edit-banner">
           <div class="edit-banner-icon"><i class="fa-solid fa-pen-to-square"></i></div>
@@ -510,6 +533,9 @@ if ($edit_mode && $edit_cap) {
           <input type="hidden" name="is_edit" value="1">
           <input type="hidden" name="capsule_id" value="<?= $edit_cap['id'] ?>">
         <?php endif; ?>
+
+        <!-- Container for delete_file_ids[] hidden inputs (populated by JS) -->
+        <div id="delete-file-inputs"></div>
 
         <div class="create-grid">
 
@@ -570,7 +596,6 @@ if ($edit_mode && $edit_cap) {
                   <div class="privacy-opt-label"><?= $l ?></div>
                   <div class="privacy-opt-desc"><?= $d ?></div>
                   <?php if ($v == 'shared'): ?>
-                    <!-- Tagged chips preview inside the Shared option -->
                     <div id="tagged-preview" style="display:flex;flex-wrap:wrap;gap:5px;margin-top:7px"></div>
                   <?php endif; ?>
                 </div>
@@ -584,17 +609,14 @@ if ($edit_mode && $edit_cap) {
               </label>
               <?php endforeach; ?>
 
-              <!-- Hidden inputs for tagged users -->
               <div id="tag-hidden-inputs"></div>
             </div>
 
             <!-- ══ TAG PEOPLE POPUP ══ -->
-            <!-- Backdrop -->
             <div id="tag-popup-backdrop"
                  style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:200;backdrop-filter:blur(2px)"
                  onclick="closeTagPopup()"></div>
 
-            <!-- Popup card -->
             <div id="tag-popup"
                  style="display:none;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%) scale(.95);
                         z-index:201;width:360px;max-width:94vw;
@@ -602,7 +624,6 @@ if ($edit_mode && $edit_cap) {
                         border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,.6);
                         overflow:hidden;transition:transform .18s,opacity .18s;opacity:0">
 
-              <!-- Popup header -->
               <div style="display:flex;align-items:center;justify-content:space-between;
                           padding:16px 18px 12px;border-bottom:1px solid var(--border-soft)">
                 <div>
@@ -621,7 +642,6 @@ if ($edit_mode && $edit_cap) {
                 </button>
               </div>
 
-              <!-- Search input -->
               <div style="padding:12px 18px 8px">
                 <div style="position:relative">
                   <i class="fa-solid fa-magnifying-glass"
@@ -640,7 +660,6 @@ if ($edit_mode && $edit_cap) {
                 </div>
               </div>
 
-              <!-- User list -->
               <div id="tag-user-list"
                    style="max-height:240px;overflow-y:auto;padding:4px 0 8px">
                 <?php foreach ($all_users as $u): ?>
@@ -665,7 +684,6 @@ if ($edit_mode && $edit_cap) {
                 </div>
               </div>
 
-              <!-- Popup footer -->
               <div style="padding:12px 18px;border-top:1px solid var(--border-soft);
                           display:flex;align-items:center;justify-content:space-between;gap:10px">
                 <span id="popup-tag-count" style="font-size:12.5px;color:var(--text-muted)">0 people selected</span>
@@ -689,7 +707,6 @@ if ($edit_mode && $edit_cap) {
                 <span class="text-sm text-muted">Optional · JPG, PNG, WEBP</span>
               </div>
 
-              <!-- Upload zone (hidden once a preview is showing) -->
               <div id="cover-upload-zone">
                 <label class="upload-zone" id="cover-label">
                   <i class="fa-solid fa-image"></i>
@@ -700,7 +717,6 @@ if ($edit_mode && $edit_cap) {
                 </label>
               </div>
 
-              <!-- Preview (hidden until file chosen or in edit mode with existing cover) -->
               <div class="cover-preview-wrap" id="cover-preview-wrap"
                    style="display:<?= ($edit_mode && $edit_cap['cover_image']) ? 'block' : 'none' ?>">
                 <img id="cover-preview-img"
@@ -727,10 +743,9 @@ if ($edit_mode && $edit_cap) {
                        style="display:none" onchange="showFiles(this)">
               </label>
 
-              <!-- New files preview list -->
               <div id="file-list"></div>
 
-              <!-- Existing files (edit mode) -->
+              <!-- Existing files (edit mode) — with delete buttons -->
               <?php if ($edit_mode && !empty($existing_files)): ?>
                 <div style="margin-top:12px;border-top:1px solid var(--border-soft);padding-top:12px">
                   <div style="font-size:11px;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);font-weight:700;margin-bottom:8px">
@@ -741,20 +756,27 @@ if ($edit_mode && $edit_cap) {
                       $ef_icon = ['image'=>'fa-image','video'=>'fa-film','audio'=>'fa-music','document'=>'fa-file-lines'][$ef['file_type']] ?? 'fa-file';
                       $ef_name = basename($ef['file_path']);
                     ?>
-                    <div class="existing-file-item">
+                    <div class="existing-file-item" id="ef-row-<?= $ef['id'] ?>">
                       <i class="fa-solid <?= $ef_icon ?>"></i>
                       <span class="ef-name"><?= htmlspecialchars($ef_name) ?></span>
                       <span class="existing-file-badge"><?= ucfirst($ef['file_type']) ?></span>
+                      <!-- Delete / Undo button -->
+                      <button type="button"
+                              class="file-delete-btn"
+                              id="ef-delbtn-<?= $ef['id'] ?>"
+                              onclick="toggleDeleteFile(<?= $ef['id'] ?>)"
+                              title="Remove this file">
+                        <i class="fa-solid fa-trash-can"></i>
+                      </button>
                     </div>
                   <?php endforeach; ?>
                   <p style="font-size:11px;color:var(--text-muted);margin-top:6px">
-                    <i class="fa-solid fa-circle-info"></i> New files you upload will be added alongside existing ones.
+                    <i class="fa-solid fa-circle-info"></i> Click <i class="fa-solid fa-trash-can" style="font-size:10px"></i> to mark a file for removal. Click again to undo.
                   </p>
                 </div>
               <?php endif; ?>
             </div>
 
-            <!-- Seal / Save button -->
             <button type="submit" class="btn btn-primary btn-lg btn-full">
               <?php if ($edit_mode): ?>
                 <i class="fa-solid fa-floppy-disk"></i> Save Changes
@@ -770,7 +792,6 @@ if ($edit_mode && $edit_cap) {
             <?php endif; ?>
 
           </div>
-          <!-- end right column -->
 
         </div>
       </form>
@@ -788,24 +809,30 @@ document.querySelector('form').addEventListener('submit', function(e) {
     const privacy = document.querySelector('input[name="privacy_level"]:checked')?.value;
     if (privacy === 'shared' && Object.keys(taggedUsers).length === 0) {
         e.preventDefault();
-        // Shake the Shared option to draw attention
         const sharedOpt = document.getElementById('priv-opt-shared');
         sharedOpt.style.animation = 'none';
-        sharedOpt.offsetHeight; // reflow
+        sharedOpt.offsetHeight;
         sharedOpt.style.animation = 'shake .4s ease';
-        // Open the popup so they can tag someone
         openTagPopup();
-        // Show inline error
-        let err = document.getElementById('shared-tag-error');
-        if (!err) {
-            err = document.createElement('div');
-            err.id = 'shared-tag-error';
-            err.style.cssText = 'color:#f87171;font-size:12px;font-weight:600;margin-top:6px;display:flex;align-items:center;gap:5px';
-            err.innerHTML = '<i class="fa-solid fa-circle-exclamation"></i> Please tag at least one person for a Shared capsule.';
-            document.getElementById('priv-opt-shared').appendChild(err);
-        }
+        showSharedError();
     }
 });
+
+function showSharedError() {
+    let err = document.getElementById('shared-tag-error');
+    if (!err) {
+        err = document.createElement('div');
+        err.id = 'shared-tag-error';
+        err.style.cssText = 'color:#f87171;font-size:12px;font-weight:600;margin-top:6px;display:flex;align-items:center;gap:5px';
+        err.innerHTML = '<i class="fa-solid fa-circle-exclamation"></i> Please tag at least one person for a Shared capsule.';
+        document.getElementById('priv-opt-shared').appendChild(err);
+    }
+}
+
+function clearSharedError() {
+    const err = document.getElementById('shared-tag-error');
+    if (err) err.remove();
+}
 
 // ── PRIVACY CHANGE ───────────────────────────────────────────
 function onPrivacyChange(val) {
@@ -815,7 +842,7 @@ function onPrivacyChange(val) {
     if (val === 'shared') {
         openTagPopup();
     } else {
-        // Clear all tagged users when switching to Private or Public
+        // Clear tagged users when switching away from Shared
         Object.keys(taggedUsers).forEach(id => {
             delete taggedUsers[id];
             document.getElementById(`chk-${id}`)?.closest('.tag-list-item')?.classList.remove('selected');
@@ -823,11 +850,13 @@ function onPrivacyChange(val) {
         });
         renderTaggedPreview();
         updatePopupCount();
+        // ✅ Always clear the error when switching to Private or Public
+        clearSharedError();
     }
 }
 
 // ── TAG POPUP ────────────────────────────────────────────────
-const taggedUsers = {}; // { id: name }
+const taggedUsers = {};
 
 function openTagPopup(e) {
     if (e) e.preventDefault();
@@ -851,7 +880,7 @@ function closeTagPopup() {
         popup.style.display    = 'none';
         backdrop.style.display = 'none';
         document.getElementById('tag-search').value = '';
-        filterTagList(''); // reset list
+        filterTagList('');
     }, 180);
 }
 
@@ -877,9 +906,7 @@ function toggleTag(id, name) {
         taggedUsers[id] = name;
         document.getElementById(`chk-${id}`)?.closest('.tag-list-item')?.classList.add('selected');
         addHiddenInput(id);
-        // Clear the validation error once someone is tagged
-        const err = document.getElementById('shared-tag-error');
-        if (err) err.remove();
+        clearSharedError(); // ✅ Clear error once someone is tagged
     }
     renderTaggedPreview();
     updatePopupCount();
@@ -896,7 +923,6 @@ function renderTaggedPreview() {
                 ${name}
             </span>`;
     });
-    // Update the "Add People" button label
     const btn = document.getElementById('tag-open-btn');
     if (btn) {
         const n = Object.keys(taggedUsers).length;
@@ -928,12 +954,47 @@ function removeHiddenInput(id) {
     if (inp) inp.remove();
 }
 
-// Show "Add People" button if Shared is already selected on load
+// Show "Add People" button if Shared already selected on load
 (function() {
     const btn = document.getElementById('tag-open-btn');
     const radio = document.getElementById('radio-shared');
     if (btn && radio && radio.checked) btn.style.display = 'inline-flex';
 })();
+
+// ── DELETE EXISTING FILES (edit mode) ────────────────────────
+const markedForDelete = new Set(); // file IDs to delete
+
+function toggleDeleteFile(fileId) {
+    const row    = document.getElementById(`ef-row-${fileId}`);
+    const btn    = document.getElementById(`ef-delbtn-${fileId}`);
+    const wrap   = document.getElementById('delete-file-inputs');
+
+    if (markedForDelete.has(fileId)) {
+        // Undo deletion
+        markedForDelete.delete(fileId);
+        row.classList.remove('marked-delete');
+        btn.classList.remove('undo');
+        btn.title = 'Remove this file';
+        btn.innerHTML = '<i class="fa-solid fa-trash-can"></i>';
+        // Remove the hidden input
+        const inp = wrap.querySelector(`input[data-file-id="${fileId}"]`);
+        if (inp) inp.remove();
+    } else {
+        // Mark for deletion
+        markedForDelete.add(fileId);
+        row.classList.add('marked-delete');
+        btn.classList.add('undo');
+        btn.title = 'Undo removal';
+        btn.innerHTML = '<i class="fa-solid fa-rotate-left"></i>';
+        // Add hidden input
+        const inp = document.createElement('input');
+        inp.type = 'hidden';
+        inp.name = 'delete_file_ids[]';
+        inp.value = fileId;
+        inp.setAttribute('data-file-id', fileId);
+        wrap.appendChild(inp);
+    }
+}
 
 // ── COVER IMAGE PREVIEW ──────────────────────────────────────
 function previewCover(input) {
@@ -948,7 +1009,6 @@ function previewCover(input) {
 }
 
 function removeCoverPreview() {
-    // Clear the file input
     const fileInput = document.querySelector('input[name="cover_image"]');
     if (fileInput) fileInput.value = '';
     document.getElementById('cover-preview-wrap').style.display = 'none';
@@ -976,7 +1036,7 @@ function showFiles(input) {
     }
 }
 
-// ── LIVE COUNTDOWN TIMER (edit mode) ────────────────────────
+// ── LIVE COUNTDOWN (edit mode) ────────────────────────────────
 <?php if ($edit_mode): ?>
 let secondsLeft = <?= $time_left ?>;
 const countdownEl = document.getElementById('edit-countdown');
@@ -985,7 +1045,6 @@ function updateCountdown() {
     if (secondsLeft <= 0) {
         countdownEl.textContent = 'EXPIRED';
         countdownEl.style.color = '#ef4444';
-        // Disable form submit
         document.querySelector('button[type="submit"]').disabled = true;
         document.querySelector('button[type="submit"]').textContent = 'Edit window closed';
         return;

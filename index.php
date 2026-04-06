@@ -29,7 +29,7 @@
   </div>
   <div class="d-flex gap-8">
     <a href="login.php"       class="btn btn-secondary btn-sm">Log In</a>
-    <a href="choose_role.php" class="btn btn-primary   btn-sm">Get Started</a>
+    <a href="register.php" class="btn btn-primary   btn-sm">Get Started</a>
   </div>
 </nav>
 
@@ -38,7 +38,7 @@
   <h1>Seal your memories,<br>unlock them in the future.</h1>
   <p>Create digital time capsules with photos, videos, and files. Set a date — and rediscover the past when the moment is right.</p>
   <div class="hero-cta">
-    <a href="choose_role.php" class="btn btn-primary btn-lg"><i class="fa-solid fa-plus"></i> Create a Capsule</a>
+    <a href="register.php" class="btn btn-primary btn-lg"><i class="fa-solid fa-plus"></i> Create a Capsule</a>
     <a href="login.php"       class="btn btn-secondary btn-lg">Log In</a>
   </div>
 </section>

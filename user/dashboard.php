@@ -86,10 +86,12 @@ $max_mb      = 500;
 $storage_pct = min(($total_mb / $max_mb) * 100, 100);
 
 // Stats
-$total_caps  = count($capsules);
-$opened_caps = count(array_filter($capsules, fn($c) => strtotime($c['open_date']) <= time()));
-$sealed_caps = $total_caps - $opened_caps;
-$total_files = array_sum(array_column($capsules, 'file_count'));
+$total_caps   = count($capsules);
+$opened_caps  = count(array_filter($capsules, fn($c) => strtotime($c['open_date']) <= time()));
+$sealed_caps  = $total_caps - $opened_caps;
+$total_files  = array_sum(array_column($capsules, 'file_count'));
+$private_caps = count(array_filter($capsules, fn($c) => $c['privacy_level'] === 'private'));
+$public_caps  = count(array_filter($capsules, fn($c) => $c['privacy_level'] === 'public'));
 
 // Next unlocking capsule
 $next_capsule = null;
@@ -109,6 +111,12 @@ if ($filter == 'sealed') {
 } elseif ($filter == 'files') {
     $display_capsules = array_filter($capsules, fn($c) => $c['file_count'] > 0);
     $section_title    = "Capsules with Files";
+} elseif ($filter == 'private') {
+    $display_capsules = array_filter($capsules, fn($c) => $c['privacy_level'] === 'private');
+    $section_title    = "Private Capsules";
+} elseif ($filter == 'public') {
+    $display_capsules = array_filter($capsules, fn($c) => $c['privacy_level'] === 'public');
+    $section_title    = "Public Capsules";
 }
 
 function cd_str($open_date) {
@@ -129,9 +137,17 @@ function cd_str($open_date) {
   <style>
 
     /* ── Clickable stat cards ── */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 8px;
+      margin-bottom: 20px;
+    }
     a.stat-card {
       text-decoration: none;
       cursor: pointer;
+      padding: 10px 10px;
+      gap: 8px;
       transition: transform .15s, border-color .15s, box-shadow .15s;
     }
     a.stat-card:hover {
@@ -145,6 +161,9 @@ function cd_str($open_date) {
       box-shadow: 0 0 0 2px rgba(212,175,55,.25);
     }
     a.stat-card.active-filter .stat-val { color: var(--gold); }
+    a.stat-card .stat-icon { width: 30px; height: 30px; font-size: 12px; flex-shrink: 0; }
+    a.stat-card .stat-val  { font-size: 20px; line-height: 1.1; }
+    a.stat-card .stat-label { font-size: 10px; white-space: nowrap; }
 
     /* ── Pulsing edit badge on capsule card ── */
     .edit-badge {
@@ -272,7 +291,7 @@ function cd_str($open_date) {
 
         <a href="dashboard.php?filter=all" class="stat-card <?= $filter=='all' ? 'active-filter' : '' ?>">
           <div class="stat-icon si-gold"><i class="fa-solid fa-box-archive"></i></div>
-          <div><div class="stat-val"><?= $total_caps ?></div><div class="stat-label">Total Capsules</div></div>
+          <div><div class="stat-val"><?= $total_caps ?></div><div class="stat-label">All Capsules</div></div>
         </a>
 
         <a href="dashboard.php?filter=sealed" class="stat-card <?= $filter=='sealed' ? 'active-filter' : '' ?>">
@@ -288,6 +307,16 @@ function cd_str($open_date) {
         <a href="dashboard.php?filter=files" class="stat-card <?= $filter=='files' ? 'active-filter' : '' ?>">
           <div class="stat-icon si-blue"><i class="fa-solid fa-paperclip"></i></div>
           <div><div class="stat-val"><?= $total_files ?></div><div class="stat-label">Total Files</div></div>
+        </a>
+
+        <a href="dashboard.php?filter=private" class="stat-card <?= $filter=='private' ? 'active-filter' : '' ?>">
+          <div class="stat-icon si-gray"><i class="fa-solid fa-eye-slash"></i></div>
+          <div><div class="stat-val"><?= $private_caps ?></div><div class="stat-label">Private</div></div>
+        </a>
+
+        <a href="dashboard.php?filter=public" class="stat-card <?= $filter=='public' ? 'active-filter' : '' ?>">
+          <div class="stat-icon si-green"><i class="fa-solid fa-globe"></i></div>
+          <div><div class="stat-val"><?= $public_caps ?></div><div class="stat-label">Public</div></div>
         </a>
 
       </div>
@@ -328,9 +357,11 @@ function cd_str($open_date) {
             <i class="fa-solid fa-box-open"></i>
             <h3>
               <?php
-                if ($filter == 'sealed')  echo 'No sealed capsules';
-                elseif ($filter == 'opened') echo 'No opened capsules yet';
-                elseif ($filter == 'files')  echo 'No capsules with files';
+                if ($filter == 'sealed')       echo 'No sealed capsules';
+                elseif ($filter == 'opened')   echo 'No opened capsules yet';
+                elseif ($filter == 'files')    echo 'No capsules with files';
+                elseif ($filter == 'private')  echo 'No private capsules';
+                elseif ($filter == 'public')   echo 'No public capsules';
                 else echo 'Your vault is empty';
               ?>
             </h3>
